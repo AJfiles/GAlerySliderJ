@@ -1,5 +1,6 @@
 package com.example.ui.auth
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.SwipeRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,11 +56,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.ui.components.ManualGooglePhotosDialog
+import com.example.ui.theme.ElectricBlueCloud
 
 @Composable
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
-    onContinueLocalOnly: () -> Unit
+    onContinueLocalOnly: () -> Unit,
+    onPlanBDirectOAuthToken: suspend (String) -> Result<Unit> = {
+        Result.failure(IllegalStateException("Servicio manual no disponible"))
+    },
+    onPlanBValidateManualToken: suspend (String) -> Result<Unit> = {
+        Result.failure(IllegalStateException("Servicio manual no disponible"))
+    },
+    onPlanBAuthorized: () -> Unit = {},
+    initialSignInFailed: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -66,6 +79,8 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var isAttemptingAuto by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var signInFailed by remember { mutableStateOf(initialSignInFailed) }
+    var showPlanBDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         GoogleSignInHelper.attemptAutoSignIn(
@@ -199,11 +214,13 @@ fun AuthScreen(
                             credentialManager = credentialManager,
                             onAuthSuccess = {
                                 isLoading = false
+                                signInFailed = false
                                 onAuthSuccess()
                             },
                             onAuthError = { msg ->
                                 isLoading = false
                                 errorMessage = msg
+                                signInFailed = true
                             },
                             scope = scope,
                             onAuthCancelled = {
@@ -237,6 +254,55 @@ fun AuthScreen(
                     }
                 }
 
+                AnimatedVisibility(visible = signInFailed) {
+                    Surface(
+                        color = ElectricBlueCloud.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, ElectricBlueCloud.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .testTag("auth_plan_b_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "¿Falló Continuar con Google?",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Usa el Plan B para conectar Google Fotos manualmente mediante OAuth directo o token Bearer sin depender de Firebase.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = { showPlanBDialog = true },
+                                enabled = !isLoading,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("auth_plan_b_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = ElectricBlueCloud,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Plan B: Google Fotos manual",
+                                    color = ElectricBlueCloud,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 OutlinedButton(
                     onClick = onContinueLocalOnly,
                     enabled = !isLoading,
@@ -256,6 +322,19 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(4.dp))
             }
         }
+    }
+
+    if (showPlanBDialog) {
+        ManualGooglePhotosDialog(
+            isRenewal = false,
+            onDismiss = { showPlanBDialog = false },
+            onDirectOAuthToken = onPlanBDirectOAuthToken,
+            onValidateManualToken = onPlanBValidateManualToken,
+            onAuthorizedSuccess = {
+                showPlanBDialog = false
+                onPlanBAuthorized()
+            }
+        )
     }
 }
 

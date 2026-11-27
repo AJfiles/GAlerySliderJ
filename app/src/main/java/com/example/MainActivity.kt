@@ -62,6 +62,7 @@ import com.example.data.local.CustomFolderEntity
 import com.example.data.local.MediaItemEntity
 import com.example.data.preferences.UserPreferencesStore
 import com.example.data.preferences.UserSettings
+import com.example.data.remote.GooglePhotosTokenManager
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.GoogleSignInHelper
 import com.example.ui.cloud.CloudAndHistoryScreen
@@ -119,6 +120,7 @@ class MainActivity : ComponentActivity() {
             val context = LocalContext.current
             val scope = rememberCoroutineScope()
             val prefsStore = remember(context) { UserPreferencesStore(context.applicationContext) }
+            val tokenManager = remember(prefsStore) { GooglePhotosTokenManager(prefsStore) }
             val loadedSettings by prefsStore.settingsFlow
                 .map<UserSettings, UserSettings?> { it }
                 .collectAsStateWithLifecycle(initialValue = null)
@@ -131,12 +133,21 @@ class MainActivity : ComponentActivity() {
             val user = currentUser
             if (loadedSettings == null) {
                 KuroGalleryTheme(themeMode = rootSettings.themeMode) {}
-            } else if (user == null && !rootSettings.localOnlyMode) {
+            } else if (user == null && !rootSettings.localOnlyMode && !rootSettings.manualPhotosModeEnabled) {
                 KuroGalleryTheme(themeMode = rootSettings.themeMode) {
                     AuthScreen(
                         onAuthSuccess = { },
                         onContinueLocalOnly = {
                             scope.launch { prefsStore.setLocalOnlyMode(true) }
+                        },
+                        onPlanBDirectOAuthToken = { token ->
+                            tokenManager.saveDirectOAuthToken(token)
+                        },
+                        onPlanBValidateManualToken = { raw ->
+                            tokenManager.validateAndSaveManualToken(raw).map { }
+                        },
+                        onPlanBAuthorized = {
+                            openCloudFromIntent.value = true
                         }
                     )
                 }
@@ -213,6 +224,9 @@ private fun KuroMainShell(
     val gpSession by viewModel.gpSession.collectAsStateWithLifecycle()
     val gpCloudItems by viewModel.gpCloudItems.collectAsStateWithLifecycle()
     val gpBusy by viewModel.gpBusy.collectAsStateWithLifecycle()
+    val gpTokenState by viewModel.gpTokenState.collectAsStateWithLifecycle()
+    val gpActiveToken by viewModel.gpActiveToken.collectAsStateWithLifecycle()
+    val isManualPhotosMode by viewModel.isManualPhotosMode.collectAsStateWithLifecycle()
     val errorInspector by viewModel.errorInspector.collectAsStateWithLifecycle()
 
     // Entry screen: Tab 0 (Cuadrícula mensual de galería y carpetas organizadas)
@@ -476,7 +490,13 @@ private fun KuroMainShell(
                                 onDownloadSelectedGp = viewModel::downloadSelectedFromGooglePhotos,
                                 onDeleteTransfer = viewModel::deleteTransferHistoryRecord,
                                 onOpenViewer = { activeViewerItem = it },
-                                onInspectError = viewModel::showErrorInspector
+                                onInspectError = viewModel::showErrorInspector,
+                                isManualPhotosMode = isManualPhotosMode,
+                                gpTokenState = gpTokenState,
+                                managedAccessToken = gpActiveToken,
+                                onDirectOAuthToken = { token -> viewModel.saveDirectOAuthGpToken(token) },
+                                onValidateManualToken = { raw -> viewModel.validateAndSaveManualGpToken(raw) },
+                                onDisconnectManualToken = viewModel::disconnectManualGpToken
                             )
 
                             3 -> MetricsDashboardScreen(

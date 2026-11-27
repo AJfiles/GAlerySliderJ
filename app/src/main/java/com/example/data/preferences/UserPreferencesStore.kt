@@ -29,6 +29,11 @@ data class UserSettings(
     val localOnlyMode: Boolean = false,
     val hasPromptedMediaAccess: Boolean = false,
     val hasSeenSliderIntro: Boolean = false,
+    val manualPhotosModeEnabled: Boolean = false,
+    val encryptedPhotosToken: String = "",
+    val photosTokenExpiresAtMs: Long = 0L,
+    val photosTokenSource: String = "",
+    val photosTokenEmailHint: String = "",
     val savedTreeUris: Set<String> = emptySet(),
     val vaultSaltBase64: String = "",
     val lastSyncEpochMs: Long = 0L
@@ -44,6 +49,11 @@ class UserPreferencesStore(private val context: Context) {
         val LOCAL_ONLY_MODE = booleanPreferencesKey("local_only_mode")
         val HAS_PROMPTED_MEDIA_ACCESS = booleanPreferencesKey("has_prompted_media_access")
         val HAS_SEEN_SLIDER_INTRO = booleanPreferencesKey("has_seen_slider_intro")
+        val MANUAL_PHOTOS_MODE = booleanPreferencesKey("manual_photos_mode")
+        val ENCRYPTED_PHOTOS_TOKEN = stringPreferencesKey("encrypted_photos_token")
+        val PHOTOS_TOKEN_EXPIRES_MS = longPreferencesKey("photos_token_expires_ms")
+        val PHOTOS_TOKEN_SOURCE = stringPreferencesKey("photos_token_source")
+        val PHOTOS_TOKEN_EMAIL_HINT = stringPreferencesKey("photos_token_email_hint")
         val SAVED_TREE_URIS = stringSetPreferencesKey("saved_tree_uris")
         val VAULT_SALT = stringPreferencesKey("vault_salt")
         val LAST_SYNC_MS = longPreferencesKey("last_sync_ms")
@@ -61,6 +71,11 @@ class UserPreferencesStore(private val context: Context) {
             localOnlyMode = prefs[Keys.LOCAL_ONLY_MODE] ?: false,
             hasPromptedMediaAccess = prefs[Keys.HAS_PROMPTED_MEDIA_ACCESS] ?: false,
             hasSeenSliderIntro = prefs[Keys.HAS_SEEN_SLIDER_INTRO] ?: false,
+            manualPhotosModeEnabled = prefs[Keys.MANUAL_PHOTOS_MODE] ?: false,
+            encryptedPhotosToken = prefs[Keys.ENCRYPTED_PHOTOS_TOKEN] ?: "",
+            photosTokenExpiresAtMs = prefs[Keys.PHOTOS_TOKEN_EXPIRES_MS] ?: 0L,
+            photosTokenSource = prefs[Keys.PHOTOS_TOKEN_SOURCE] ?: "",
+            photosTokenEmailHint = prefs[Keys.PHOTOS_TOKEN_EMAIL_HINT] ?: "",
             savedTreeUris = prefs[Keys.SAVED_TREE_URIS] ?: emptySet(),
             vaultSaltBase64 = prefs[Keys.VAULT_SALT] ?: "",
             lastSyncEpochMs = prefs[Keys.LAST_SYNC_MS] ?: 0L
@@ -124,5 +139,36 @@ class UserPreferencesStore(private val context: Context) {
 
     suspend fun setLastSyncMs(epochMs: Long) {
         context.dataStore.edit { it[Keys.LAST_SYNC_MS] = epochMs }
+    }
+
+    suspend fun setManualPhotosModeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.MANUAL_PHOTOS_MODE] = enabled }
+    }
+
+    suspend fun saveEncryptedPhotosToken(
+        encryptedToken: String,
+        expiresAtMs: Long,
+        source: String,
+        accountHint: String
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ENCRYPTED_PHOTOS_TOKEN] = encryptedToken
+            prefs[Keys.PHOTOS_TOKEN_EXPIRES_MS] = expiresAtMs
+            prefs[Keys.PHOTOS_TOKEN_SOURCE] = source
+            prefs[Keys.PHOTOS_TOKEN_EMAIL_HINT] = accountHint
+            prefs[Keys.MANUAL_PHOTOS_MODE] = true
+        }
+    }
+
+    suspend fun clearPhotosToken(disableManualMode: Boolean = true) {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.ENCRYPTED_PHOTOS_TOKEN)
+            prefs.remove(Keys.PHOTOS_TOKEN_EXPIRES_MS)
+            prefs.remove(Keys.PHOTOS_TOKEN_EMAIL_HINT)
+            if (disableManualMode) {
+                prefs.remove(Keys.PHOTOS_TOKEN_SOURCE)
+                prefs[Keys.MANUAL_PHOTOS_MODE] = false
+            }
+        }
     }
 }

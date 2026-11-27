@@ -28,7 +28,11 @@ import com.example.data.preferences.UserPreferencesStore
 import com.example.data.preferences.UserSettings
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.remote.GooglePhotosPickerClient
+import com.example.data.remote.GooglePhotosTokenManager
+import com.example.data.remote.GooglePhotosUnauthorizedException
+import com.example.data.remote.PhotosTokenState
 import com.example.ui.auth.AuthScreen
+import com.example.ui.cloud.CloudAndHistoryScreen
 import com.example.ui.components.FoldersVisualSheet
 import com.example.ui.components.ManageFolderDialog
 import com.example.ui.components.MediaAccessAssistantSheet
@@ -47,11 +51,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -1128,5 +1139,192 @@ class KuroGalleryTests {
 
         composeRule.onNodeWithTag("media_card_v_only").assertIsDisplayed()
         composeRule.onNodeWithTag("media_card_p_only").assertDoesNotExist()
+    }
+
+    @Test
+    fun cryptoVault_localSecretRoundTripAndTamperRejection() {
+        val salt = CryptoVault.generateSaltBase64()
+        val rawToken = "ya29.a0ATko_local_test_secret_token_987654321"
+        val encrypted = CryptoVault.encryptLocalSecret(rawToken, salt)
+
+        assertTrue(encrypted.startsWith("v2_ks:") || encrypted.startsWith("v2_pb:"))
+        assertNotEquals(rawToken, encrypted)
+        assertFalse(encrypted.contains(rawToken))
+        assertEquals(rawToken, CryptoVault.decryptLocalSecret(encrypted, salt))
+        assertNull(CryptoVault.decryptLocalSecret("corrupted_payload", salt))
+    }
+
+    @Test
+    fun googlePhotosTokenManager_validatesPostBodyEncryptsDetectsExpiryAnd401() = runBlocking {
+        val prefsStore = UserPreferencesStore(context)
+        prefsStore.clearPhotosToken(disableManualMode = true)
+
+        var capturedMethod = ""
+        var capturedQuery: String? = null
+        var mockCode = 200
+        var mockBody = """{"expires_in":"3600","scope":"https://www.googleapis.com/auth/photospicker.mediaitems.readonly","email":"manuel@example.com"}"""
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                capturedMethod = req.method
+                capturedQuery = req.url.encodedQuery
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(mockCode)
+                    .message("OK")
+                    .body(mockBody.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val manager = GooglePhotosTokenManager(
+            prefsStore = prefsStore,
+            httpClient = client,
+            tokenInfoUrl = "https://oauth2.googleapis.com/tokeninfo"
+        )
+
+        val rawInput = "Bearer ya29.a0ATko_manual_token_1234567890"
+        val nowMs = 1_700_000_000_000L
+        val validation = manager.validateAndSaveManualToken(rawInput, nowMs = nowMs)
+        assertTrue(validation.isSuccess)
+        assertEquals("POST", capturedMethod)
+        assertNull(capturedQuery)
+
+        val stored = prefsStore.settingsFlow.first()
+        assertTrue(stored.manualPhotosModeEnabled)
+        assertTrue(stored.encryptedPhotosToken.isNotBlank())
+        assertFalse(stored.encryptedPhotosToken.contains("ya29.a0ATko_manual_token_1234567890"))
+        assertEquals("ya29.a0ATko_manual_token_1234567890", manager.getUsableAccessToken(nowMs + 1000L))
+        assertTrue(manager.evaluateState(stored, nowMs + 1000L) is PhotosTokenState.Valid)
+
+        // Simulating HTTP 401 from Google Photos Picker API
+        mockCode = 401
+        mockBody = """{"error":{"code":401,"message":"Invalid Credentials"}}"""
+        val pickerClient = GooglePhotosPickerClient(
+            context = context,
+            mediaDao = db.mediaItemDao(),
+            transferDao = db.transferHistoryDao(),
+            httpClient = client,
+            apiBaseUrl = "https://photospicker.googleapis.com"
+        )
+        val sessionResult = pickerClient.createPickerSession("ya29.a0ATko_manual_token_1234567890")
+        assertTrue(sessionResult.exceptionOrNull() is GooglePhotosUnauthorizedException)
+
+        manager.handleUnauthorizedHttp401()
+        val after401 = prefsStore.settingsFlow.first()
+        assertTrue(after401.manualPhotosModeEnabled)
+        assertTrue(manager.evaluateState(after401) is PhotosTokenState.Expired)
+        assertNull(manager.getUsableAccessToken())
+
+        // Disconnect wipes manual mode cleanly
+        manager.disconnectToken()
+        val afterDisconnect = prefsStore.settingsFlow.first()
+        assertFalse(afterDisconnect.manualPhotosModeEnabled)
+        assertTrue(manager.evaluateState(afterDisconnect) is PhotosTokenState.Unconfigured)
+    }
+
+    @Test
+    fun authScreen_hidesPlanBInitiallyAndOpensManualDialogWhenFailed() {
+        var planBSubmittedToken = ""
+        var planBAuthorized = false
+
+        // Case 1: Initial state hides Plan B button
+        composeRule.setContent {
+            KuroGalleryTheme {
+                AuthScreen(
+                    onAuthSuccess = {},
+                    onContinueLocalOnly = {},
+                    initialSignInFailed = false
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("auth_plan_b_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun authScreen_whenSignInFailsShowsPlanBDialogAndValidatesToken() {
+        var validatedRaw = ""
+        var planBAuthorized = false
+
+        composeRule.setContent {
+            KuroGalleryTheme {
+                AuthScreen(
+                    onAuthSuccess = {},
+                    onContinueLocalOnly = {},
+                    onPlanBValidateManualToken = { raw ->
+                        validatedRaw = raw
+                        Result.success(Unit)
+                    },
+                    onPlanBAuthorized = { planBAuthorized = true },
+                    initialSignInFailed = true
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("auth_plan_b_button").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("manual_gp_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("manual_gp_token_input")
+            .performTextReplacement("Bearer ya29.a0ATko_valid_token_999999999")
+        composeRule.onNodeWithTag("manual_gp_validate_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("Bearer ya29.a0ATko_valid_token_999999999", validatedRaw)
+        assertTrue(planBAuthorized)
+    }
+
+    @Test
+    fun cloudAndHistoryScreen_unlocksPlanBShowsExpiryAndDisconnects() {
+        var disconnected = false
+
+        composeRule.setContent {
+            KuroGalleryTheme {
+                CloudAndHistoryScreen(
+                    isCloudAuthenticated = false,
+                    cloudItems = emptyList(),
+                    gpSession = null,
+                    gpBusy = false,
+                    transfers = emptyList(),
+                    networkStatus = NetworkStatus(connected = true, unmeteredWifi = true),
+                    syncState = SyncBannerState.Idle,
+                    lastSyncMs = 0L,
+                    encryptionEnabled = true,
+                    onConnectGoogle = {},
+                    onSyncNow = {},
+                    onStartGpPicker = { _, _ -> },
+                    onPollGpSession = { _, _ -> },
+                    onDownloadSelectedGp = { _, _ -> },
+                    onDeleteTransfer = { _, _ -> },
+                    onOpenViewer = {},
+                    onInspectError = { _, _ -> },
+                    isManualPhotosMode = true,
+                    gpTokenState = PhotosTokenState.Expired(
+                        previousSource = GooglePhotosTokenManager.SOURCE_MANUAL_BEARER
+                    ),
+                    managedAccessToken = null,
+                    onDisconnectManualToken = { disconnected = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("cloud_plan_b_status_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Token expirado — Renueva tu acceso").assertIsDisplayed()
+        composeRule.onNodeWithTag("connect_google_photos_button").assertIsDisplayed()
+
+        // Tap renew opens dialog, then cancel and tap disconnect
+        composeRule.onNodeWithTag("cloud_renew_token_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("manual_gp_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("manual_gp_cancel_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("cloud_disconnect_token_button").performClick()
+        assertTrue(disconnected)
     }
 }

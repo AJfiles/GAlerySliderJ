@@ -28,6 +28,9 @@ import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.remote.GooglePhotosCloudItem
 import com.example.data.remote.GooglePhotosPickerClient
 import com.example.data.remote.GooglePhotosSession
+import com.example.data.remote.GooglePhotosTokenManager
+import com.example.data.remote.GooglePhotosUnauthorizedException
+import com.example.data.remote.PhotosTokenState
 import com.example.ui.theme.ThemeMode
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -74,7 +77,8 @@ class KuroGalleryViewModel(
     private val scanner: LocalMediaScanner,
     private val firestoreRepo: FirestoreSyncRepository,
     private val gpClient: GooglePhotosPickerClient,
-    private val networkObserver: NetworkSyncObserver
+    private val networkObserver: NetworkSyncObserver,
+    private val tokenManager: GooglePhotosTokenManager = GooglePhotosTokenManager(prefsStore)
 ) : ViewModel() {
 
     private val _cloudUserId = MutableStateFlow(initialCloudUserId)
@@ -130,6 +134,18 @@ class KuroGalleryViewModel(
 
     private val _gpBusy = MutableStateFlow(false)
     val gpBusy: StateFlow<Boolean> = _gpBusy.asStateFlow()
+
+    val gpTokenState: StateFlow<PhotosTokenState> = settings
+        .map { tokenManager.evaluateState(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PhotosTokenState.Unconfigured)
+
+    val gpActiveToken: StateFlow<String?> = settings
+        .map { tokenManager.decryptTokenIfValid(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val isManualPhotosMode: StateFlow<Boolean> = settings
+        .map { it.manualPhotosModeEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _errorInspector = MutableStateFlow<ErrorInspectorPayload?>(null)
     val errorInspector: StateFlow<ErrorInspectorPayload?> = _errorInspector.asStateFlow()
@@ -647,28 +663,61 @@ class KuroGalleryViewModel(
         }
     }
 
+    suspend fun validateAndSaveManualGpToken(rawToken: String): Result<Unit> {
+        val result = tokenManager.validateAndSaveManualToken(rawToken)
+        return result.map {
+            _statusToast.value = "Token de Google Fotos validado y cifrado localmente."
+        }
+    }
+
+    suspend fun saveDirectOAuthGpToken(rawToken: String, accountHint: String = ""): Result<Unit> {
+        val result = tokenManager.saveDirectOAuthToken(rawToken, accountHint)
+        result.onSuccess {
+            _statusToast.value = "Google Fotos conectado en modo directo (Plan B)."
+        }
+        return result
+    }
+
+    fun disconnectManualGpToken() {
+        viewModelScope.launch {
+            pollJob?.cancel()
+            pollJob = null
+            _gpSession.value = null
+            _gpCloudItems.value = emptyList()
+            tokenManager.disconnectToken()
+            _statusToast.value = "Sesión manual de Google Fotos desconectada."
+        }
+    }
+
     fun startGooglePhotosPickerSession(
         accessToken: String,
         onPickerUriReady: (String) -> Unit
     ) {
-        if (_cloudUserId.value.isNullOrBlank()) {
-            _statusToast.value = "Conecta una cuenta Google para usar Google Fotos."
-            return
-        }
         viewModelScope.launch {
+            val resolvedToken = accessToken.takeIf { it.isNotBlank() } ?: tokenManager.getUsableAccessToken()
+            if (resolvedToken.isNullOrBlank()) {
+                _statusToast.value = "Conecta una cuenta Google o renueva tu token de Google Fotos."
+                return@launch
+            }
             _gpBusy.value = true
-            val res = gpClient.createPickerSession(accessToken)
+            val res = gpClient.createPickerSession(resolvedToken)
             _gpBusy.value = false
             res.onSuccess { session ->
                 _gpSession.value = session
                 onPickerUriReady(session.pickerUri)
-                startPollingSession(accessToken, session.id)
+                startPollingSession(resolvedToken, session.id)
             }.onFailure { err ->
-                val trace = Formatters.buildDiagnosticLog(
-                    "Error al iniciar sesión en Google Photos Picker API",
-                    err.stackTraceToString()
-                )
-                showErrorInspector("Error Google Fotos", trace)
+                if (err is GooglePhotosUnauthorizedException) {
+                    tokenManager.handleUnauthorizedHttp401()
+                    _gpSession.value = null
+                    _statusToast.value = "Tu token de Google Fotos expiró. Renuévalo para continuar."
+                } else {
+                    val trace = Formatters.buildDiagnosticLog(
+                        "Error al iniciar sesión en Google Photos Picker API",
+                        err.stackTraceToString()
+                    )
+                    showErrorInspector("Error Google Fotos", trace)
+                }
             }
         }
     }
@@ -676,8 +725,13 @@ class KuroGalleryViewModel(
     fun startPollingSession(accessToken: String, sessionId: String) {
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
+            val resolvedToken = accessToken.takeIf { it.isNotBlank() } ?: tokenManager.getUsableAccessToken()
+            if (resolvedToken.isNullOrBlank()) {
+                _statusToast.value = "Token expirado. Renuévalo para consultar tu selección."
+                return@launch
+            }
             repeat(24) {
-                val res = gpClient.pollSessionAndListItems(accessToken, sessionId)
+                val res = gpClient.pollSessionAndListItems(resolvedToken, sessionId)
                 res.onSuccess { (ready, items) ->
                     if (ready) {
                         _gpCloudItems.value = items
@@ -685,8 +739,14 @@ class KuroGalleryViewModel(
                         return@launch
                     }
                 }.onFailure { err ->
-                    val trace = Formatters.buildDiagnosticLog("Error consultando Google Fotos", err.stackTraceToString())
-                    showErrorInspector("Error Google Fotos", trace)
+                    if (err is GooglePhotosUnauthorizedException) {
+                        tokenManager.handleUnauthorizedHttp401()
+                        _gpSession.value = null
+                        _statusToast.value = "Token de Google Fotos expirado (HTTP 401). Renuévalo en Nube."
+                    } else {
+                        val trace = Formatters.buildDiagnosticLog("Error consultando Google Fotos", err.stackTraceToString())
+                        showErrorInspector("Error Google Fotos", trace)
+                    }
                     return@launch
                 }
                 delay(2500L)
@@ -711,13 +771,31 @@ class KuroGalleryViewModel(
     }
 
     fun downloadSelectedFromGooglePhotos(accessToken: String, items: List<GooglePhotosCloudItem>) {
-        if (items.isEmpty() || _cloudUserId.value.isNullOrBlank()) return
+        if (items.isEmpty()) return
         viewModelScope.launch {
+            val resolvedToken = accessToken.takeIf { it.isNotBlank() } ?: tokenManager.getUsableAccessToken()
+            if (resolvedToken.isNullOrBlank()) {
+                _statusToast.value = "Tu token de Google Fotos expiró. Renuévalo antes de descargar."
+                return@launch
+            }
+            var unauthorizedTriggered = false
             _gpBusy.value = true
-            val (ok, fail) = gpClient.downloadOriginalBatch(accessToken, items)
+            val (ok, fail) = gpClient.downloadOriginalBatch(
+                accessToken = resolvedToken,
+                items = items,
+                onUnauthorized = {
+                    unauthorizedTriggered = true
+                    tokenManager.handleUnauthorizedHttp401()
+                }
+            )
             _gpBusy.value = false
             refreshCloudDuplicateFlags()
-            _statusToast.value = "Descarga original: $ok completados, $fail fallidos."
+            if (unauthorizedTriggered) {
+                _gpSession.value = null
+                _statusToast.value = "Token expirado durante la descarga. Renuévalo en la pestaña Nube."
+            } else {
+                _statusToast.value = "Descarga original: $ok completados, $fail fallidos."
+            }
             triggerBackgroundSyncIfOnline()
         }
     }

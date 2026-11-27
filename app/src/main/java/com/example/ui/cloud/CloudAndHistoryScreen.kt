@@ -39,12 +39,15 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -85,7 +88,10 @@ import com.example.data.local.TransferHistoryEntity
 import com.example.data.local.TransferStatus
 import com.example.data.remote.GooglePhotosCloudItem
 import com.example.data.remote.GooglePhotosSession
+import com.example.data.remote.GooglePhotosTokenManager
+import com.example.data.remote.PhotosTokenState
 import com.example.ui.auth.GoogleSignInHelper
+import com.example.ui.components.ManualGooglePhotosDialog
 import com.example.ui.theme.AmberMetric
 import com.example.ui.theme.CoralDelete
 import com.example.ui.theme.ElectricBlueCloud
@@ -112,7 +118,17 @@ fun CloudAndHistoryScreen(
     onDownloadSelectedGp: (accessToken: String, List<GooglePhotosCloudItem>) -> Unit,
     onDeleteTransfer: (TransferHistoryEntity, deleteLocal: Boolean) -> Unit,
     onOpenViewer: (MediaItemEntity) -> Unit,
-    onInspectError: (title: String, trace: String) -> Unit
+    onInspectError: (title: String, trace: String) -> Unit,
+    isManualPhotosMode: Boolean = false,
+    gpTokenState: PhotosTokenState = PhotosTokenState.Unconfigured,
+    managedAccessToken: String? = null,
+    onDirectOAuthToken: suspend (String) -> Result<Unit> = {
+        Result.failure(IllegalStateException("Servicio manual no disponible"))
+    },
+    onValidateManualToken: suspend (String) -> Result<Unit> = {
+        Result.failure(IllegalStateException("Servicio manual no disponible"))
+    },
+    onDisconnectManualToken: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -121,6 +137,13 @@ fun CloudAndHistoryScreen(
     var cachedAccessToken by remember { mutableStateOf<String?>(null) }
     var selectedCloudIds by remember { mutableStateOf(emptySet<String>()) }
     var historyStatusFilter by remember { mutableStateOf("ALL") }
+    var showTokenRenewalDialog by remember { mutableStateOf(false) }
+
+    val effectiveAccessToken = managedAccessToken?.takeIf { it.isNotBlank() } ?: cachedAccessToken
+    val hasGooglePhotosAccess = isCloudAuthenticated ||
+        isManualPhotosMode ||
+        gpTokenState is PhotosTokenState.Valid ||
+        gpTokenState is PhotosTokenState.Expired
 
     val authResolutionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -232,7 +255,7 @@ fun CloudAndHistoryScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (!isCloudAuthenticated) {
+                if (!hasGooglePhotosAccess) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -278,70 +301,84 @@ fun CloudAndHistoryScreen(
                         }
                     }
                 } else {
-                // Cloud Sync Card
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                if (isCloudAuthenticated) {
+                    // Cloud Sync Card
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CloudDone,
-                                    contentDescription = null,
-                                    tint = if (networkStatus.connected) EmeraldKeep else AmberMetric
-                                )
-                                Column {
-                                    Text(
-                                        text = if (networkStatus.connected) "Sincronización en Tiempo Real" else "Modo Offline Activo",
-                                        style = MaterialTheme.typography.titleSmall
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudDone,
+                                        contentDescription = null,
+                                        tint = if (networkStatus.connected) EmeraldKeep else AmberMetric
                                     )
-                                    Text(
-                                        text = if (lastSyncMs > 0L) "Última: ${Formatters.formatTimestamp(lastSyncMs)}" else "Respaldo automático al conectar",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Column {
+                                        Text(
+                                            text = if (networkStatus.connected) "Sincronización en Tiempo Real" else "Modo Offline Activo",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = if (lastSyncMs > 0L) "Última: ${Formatters.formatTimestamp(lastSyncMs)}" else "Respaldo automático al conectar",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onSyncNow,
+                                    modifier = Modifier.testTag("cloud_sync_now_button")
+                                ) {
+                                    Text("Sincronizar")
                                 }
                             }
-                            OutlinedButton(
-                                onClick = onSyncNow,
-                                modifier = Modifier.testTag("cloud_sync_now_button")
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text("Sincronizar")
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = EmeraldKeep,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (encryptionEnabled) "Cifrado E2E AES-256-GCM activo para metadatos en la nube"
+                                    else "Cifrado E2E pausado",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = null,
-                                tint = EmeraldKeep,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = if (encryptionEnabled) "Cifrado E2E AES-256-GCM activo para metadatos en la nube"
-                                else "Cifrado E2E pausado",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
+                }
+
+                if (isManualPhotosMode || gpTokenState !is PhotosTokenState.Unconfigured) {
+                    PlanBTokenStatusCard(
+                        tokenState = gpTokenState,
+                        onRenew = { showTokenRenewalDialog = true },
+                        onDisconnect = {
+                            cachedAccessToken = null
+                            selectedCloudIds = emptySet()
+                            onDisconnectManualToken()
+                        }
+                    )
                 }
 
                 // Google Photos Picker Toolbar
@@ -350,7 +387,19 @@ fun CloudAndHistoryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = { launchGooglePhotosFlow() },
+                        onClick = {
+                            val tokenToUse = effectiveAccessToken
+                            when {
+                                gpTokenState is PhotosTokenState.Expired -> showTokenRenewalDialog = true
+                                !tokenToUse.isNullOrBlank() -> {
+                                    onStartGpPicker(tokenToUse) { pickerUri ->
+                                        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(pickerUri))
+                                    }
+                                }
+                                isManualPhotosMode -> showTokenRenewalDialog = true
+                                else -> launchGooglePhotosFlow()
+                            }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -358,12 +407,15 @@ fun CloudAndHistoryScreen(
                     ) {
                         Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Elegir en Google Fotos")
+                        Text(
+                            if (gpTokenState is PhotosTokenState.Expired) "Renovar y elegir fotos"
+                            else "Elegir en Google Fotos"
+                        )
                     }
 
-                    if (gpSession != null && cachedAccessToken != null) {
+                    if (gpSession != null && !effectiveAccessToken.isNullOrBlank()) {
                         OutlinedButton(
-                            onClick = { onPollGpSession(cachedAccessToken!!, gpSession.id) },
+                            onClick = { onPollGpSession(effectiveAccessToken, gpSession.id) },
                             modifier = Modifier.height(48.dp)
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "Actualizar selección")
@@ -407,10 +459,10 @@ fun CloudAndHistoryScreen(
                     }
                 } else {
                     val downloadableSelected = cloudItems.filter { it.id in selectedCloudIds && !it.alreadyOnDevice }
-                    if (downloadableSelected.isNotEmpty() && cachedAccessToken != null) {
+                    if (downloadableSelected.isNotEmpty() && !effectiveAccessToken.isNullOrBlank()) {
                         Button(
                             onClick = {
-                                onDownloadSelectedGp(cachedAccessToken!!, downloadableSelected)
+                                onDownloadSelectedGp(effectiveAccessToken, downloadableSelected)
                                 selectedCloudIds = emptySet()
                             },
                             modifier = Modifier
@@ -459,6 +511,11 @@ fun CloudAndHistoryScreen(
                                     AsyncImage(
                                         model = ImageRequest.Builder(context)
                                             .data("${gpItem.baseUrl}=w360-h360")
+                                            .apply {
+                                                if (!effectiveAccessToken.isNullOrBlank()) {
+                                                    addHeader("Authorization", "Bearer $effectiveAccessToken")
+                                                }
+                                            }
                                             .crossfade(true)
                                             .build(),
                                         contentDescription = gpItem.fileName,
@@ -635,6 +692,120 @@ fun CloudAndHistoryScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showTokenRenewalDialog) {
+        ManualGooglePhotosDialog(
+            isRenewal = true,
+            onDismiss = { showTokenRenewalDialog = false },
+            onDirectOAuthToken = onDirectOAuthToken,
+            onValidateManualToken = onValidateManualToken,
+            onAuthorizedSuccess = {
+                showTokenRenewalDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun PlanBTokenStatusCard(
+    tokenState: PhotosTokenState,
+    onRenew: () -> Unit,
+    onDisconnect: () -> Unit
+) {
+    val isExpired = tokenState is PhotosTokenState.Expired
+    val borderColor = if (isExpired) CoralDelete.copy(alpha = 0.55f) else ElectricBlueCloud.copy(alpha = 0.45f)
+    val accentColor = if (isExpired) CoralDelete else ElectricBlueCloud
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+            .testTag("cloud_plan_b_status_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (isExpired) Icons.Rounded.WarningAmber else Icons.Rounded.Key,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isExpired) "Token expirado — Renueva tu acceso" else "Plan B · Google Fotos Manual",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (isExpired) CoralDelete else MaterialTheme.colorScheme.onSurface
+                    )
+                    val subtitle = when (tokenState) {
+                        is PhotosTokenState.Valid -> {
+                            val modeLabel = if (tokenState.source == GooglePhotosTokenManager.SOURCE_DIRECT_OAUTH) {
+                                "OAuth directo sin Firebase"
+                            } else {
+                                "Token manual Bearer"
+                            }
+                            val remainingMin = ((tokenState.expiresAtMs - System.currentTimeMillis()) / 60_000L)
+                                .coerceAtLeast(1L)
+                            val hintPart = tokenState.accountHint.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+                            "$modeLabel$hintPart · Válido ~$remainingMin min (AES-256)"
+                        }
+                        is PhotosTokenState.Expired -> {
+                            "El token cifrado caducó o fue revocado y se limpió por seguridad."
+                        }
+                        PhotosTokenState.Unconfigured -> {
+                            "Sin token configurado"
+                        }
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onRenew,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("cloud_renew_token_button")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isExpired) "Renovar token" else "Cambiar token")
+                }
+
+                OutlinedButton(
+                    onClick = onDisconnect,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("cloud_disconnect_token_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LinkOff,
+                        contentDescription = null,
+                        tint = CoralDelete,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Desconectar", color = CoralDelete)
                 }
             }
         }

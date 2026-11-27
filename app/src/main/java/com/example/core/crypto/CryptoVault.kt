@@ -88,6 +88,52 @@ object CryptoVault {
         }.getOrElse { payload }
     }
 
+    fun encryptLocalSecret(plainText: String, fallbackSaltBase64: String): String {
+        if (plainText.isBlank()) return ""
+        val (prefix, key) = runCatching {
+            "v2_ks:" to getOrCreateKeystoreKey()
+        }.getOrElse {
+            "v2_pb:" to deriveUserVaultKey("kuro_local_token_vault", fallbackSaltBase64)
+        }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(1 + iv.size + cipherText.size)
+        combined[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, combined, 1, iv.size)
+        System.arraycopy(cipherText, 0, combined, 1 + iv.size, cipherText.size)
+        return prefix + Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    fun decryptLocalSecret(payload: String, fallbackSaltBase64: String): String? {
+        if (payload.isBlank()) return null
+        val (key, encoded) = when {
+            payload.startsWith("v2_ks:") -> {
+                val ksKey = runCatching { getOrCreateKeystoreKey() }.getOrNull() ?: return null
+                ksKey to payload.removePrefix("v2_ks:")
+            }
+            payload.startsWith("v2_pb:") -> {
+                val pbKey = runCatching {
+                    deriveUserVaultKey("kuro_local_token_vault", fallbackSaltBase64)
+                }.getOrNull() ?: return null
+                pbKey to payload.removePrefix("v2_pb:")
+            }
+            else -> return null
+        }
+        return runCatching {
+            val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            if (combined.size <= 2) return null
+            val ivLen = combined[0].toInt() and 0xFF
+            if (ivLen <= 0 || combined.size <= 1 + ivLen) return null
+            val iv = combined.copyOfRange(1, 1 + ivLen)
+            val cipherText = combined.copyOfRange(1 + ivLen, combined.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(cipherText), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
     fun sha256Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }

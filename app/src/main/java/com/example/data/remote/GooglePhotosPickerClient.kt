@@ -51,25 +51,33 @@ data class GooglePhotosCloudItem(
     val localUri: String? = null
 )
 
+class GooglePhotosUnauthorizedException(message: String) : IllegalStateException(message)
+
 class GooglePhotosPickerClient(
     private val context: Context,
     private val mediaDao: MediaItemDao,
-    private val transferDao: TransferHistoryDao
+    private val transferDao: TransferHistoryDao,
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val apiBaseUrl: String = "https://photospicker.googleapis.com"
 ) {
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private fun endpoint(path: String): String = "${apiBaseUrl.trimEnd('/')}$path"
 
     suspend fun createPickerSession(accessToken: String): Result<GooglePhotosSession> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder()
-                .url("https://photospicker.googleapis.com/v1/sessions")
+                .url(endpoint("/v1/sessions"))
                 .addHeader("Authorization", "Bearer $accessToken")
                 .post("{}".toRequestBody("application/json".toMediaType()))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 || resp.code == 403) {
+                    return@withContext Result.failure(
+                        GooglePhotosUnauthorizedException(
+                            "Token de Google Fotos expirado o sin autorización (HTTP ${resp.code})."
+                        )
+                    )
+                }
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(IllegalStateException("HTTP ${resp.code}: $body"))
                 }
@@ -93,12 +101,19 @@ class GooglePhotosPickerClient(
     ): Result<Pair<Boolean, List<GooglePhotosCloudItem>>> = withContext(Dispatchers.IO) {
         try {
             val sessionReq = Request.Builder()
-                .url("https://photospicker.googleapis.com/v1/sessions/$sessionId")
+                .url(endpoint("/v1/sessions/$sessionId"))
                 .addHeader("Authorization", "Bearer $accessToken")
                 .get()
                 .build()
             val mediaItemsSet = httpClient.newCall(sessionReq).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 || resp.code == 403) {
+                    return@withContext Result.failure(
+                        GooglePhotosUnauthorizedException(
+                            "Token de Google Fotos expirado o sin autorización (HTTP ${resp.code})."
+                        )
+                    )
+                }
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(IllegalStateException("Session HTTP ${resp.code}: $body"))
                 }
@@ -110,12 +125,19 @@ class GooglePhotosPickerClient(
             }
 
             val listReq = Request.Builder()
-                .url("https://photospicker.googleapis.com/v1/mediaItems?sessionId=$sessionId&pageSize=100")
+                .url(endpoint("/v1/mediaItems?sessionId=$sessionId&pageSize=100"))
                 .addHeader("Authorization", "Bearer $accessToken")
                 .get()
                 .build()
             val items = httpClient.newCall(listReq).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 || resp.code == 403) {
+                    return@withContext Result.failure(
+                        GooglePhotosUnauthorizedException(
+                            "Token inválido al listar Google Fotos (HTTP ${resp.code})."
+                        )
+                    )
+                }
                 if (!resp.isSuccessful) {
                     return@withContext Result.failure(IllegalStateException("List HTTP ${resp.code}: $body"))
                 }
@@ -186,7 +208,8 @@ class GooglePhotosPickerClient(
      */
     suspend fun downloadOriginalBatch(
         accessToken: String,
-        items: List<GooglePhotosCloudItem>
+        items: List<GooglePhotosCloudItem>,
+        onUnauthorized: (suspend () -> Unit)? = null
     ): Pair<Int, Int> = withContext(Dispatchers.IO) {
         var successCount = 0
         var failCount = 0
@@ -234,6 +257,12 @@ class GooglePhotosPickerClient(
                     .build()
 
                 httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 401 || resp.code == 403) {
+                        onUnauthorized?.invoke()
+                        throw GooglePhotosUnauthorizedException(
+                            "Token expirado o revocado al descargar ${item.fileName} (HTTP ${resp.code})"
+                        )
+                    }
                     if (!resp.isSuccessful) {
                         throw IllegalStateException("Error HTTP ${resp.code} al descargar ${item.fileName}")
                     }
@@ -426,5 +455,12 @@ class GooglePhotosPickerClient(
             if (parsed != null && parsed > 0L) return parsed
         }
         return null
+    }
+
+    companion object {
+        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
     }
 }

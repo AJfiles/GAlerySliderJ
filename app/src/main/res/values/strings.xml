@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Kuro Galería</string>
+    <string name="tab_gallery">Galería</string>
+    <string name="tab_swipe">Swipe</string>
+    <string name="tab_trash">Papelera</string>
+    <string name="tab_cloud">Nube</string>
+    <string name="tab_metrics">Métricas</string>
+    <string name="auth_title">Kuro Galería</string>
+    <string name="auth_subtitle">Tu bóveda multimedia OLED sin pérdida, con revisor swipe, cifrado AES-256 y sincronización en tiempo real.</string>
+    <string name="sign_in_google">Continuar con Google</string>
+    <string name="use_local_only">Continuar sin cuenta (Solo local)</string>
+    <string name="notification_channel_sync_name">Sincronización y Descargas</string>
+    <string name="notification_channel_sync_desc">Notificaciones en tiempo real al completar o fallar procesos en la nube.</string>
+</resources>

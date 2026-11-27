@@ -1,0 +1,6 @@
+{
+  "name": "Kuro Galería",
+  "description": "Galería minimalista OLED con revisor swipe, carpetas personalizadas, papelera, integración con Google Fotos sin compresión, cifrado AES-256-GCM y métricas semanales.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

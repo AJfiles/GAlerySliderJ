@@ -1,0 +1,113 @@
+{
+  "entities": {
+    "UserVaultProfile": {
+      "title": "UserVaultProfile",
+      "description": "User vault preferences, PBKDF2 salt, and battery/performance profile.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "vaultSaltBase64": { "type": "string", "description": "Base64 salt for client-side AES-256-GCM key derivation" },
+        "performanceMode": { "type": "string", "enum": ["BATTERY_SAVER", "BALANCED", "HIGH_PERFORMANCE"] },
+        "autoSyncWifiOnly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "performanceMode", "autoSyncWifiOnly", "createdAt", "updatedAt"]
+    },
+    "CustomFolder": {
+      "title": "CustomFolder",
+      "description": "User-created media organization folder synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "encryptedName": { "type": "string", "description": "AES-256-GCM encrypted folder name" },
+        "colorHex": { "type": "string" },
+        "iconKey": { "type": "string" },
+        "itemCount": { "type": "integer" },
+        "encrypted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "encryptedName", "colorHex", "iconKey", "itemCount", "encrypted", "createdAt", "updatedAt"]
+    },
+    "SyncedMediaState": {
+      "title": "SyncedMediaState",
+      "description": "Cross-device sync record for swipe decisions, trash status, and folder assignments.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "mediaSignature": { "type": "string" },
+        "encryptedMetadata": { "type": "string", "description": "AES-256-GCM encrypted filename, path, and EXIF location" },
+        "sizeBytes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "KEPT", "TRASHED", "DELETED"] },
+        "folderIds": { "type": "array" },
+        "video": { "type": "boolean" },
+        "trashedAtEpochMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "mediaSignature", "encryptedMetadata", "sizeBytes", "status", "folderIds", "video", "createdAt", "updatedAt"]
+    },
+    "TransferHistory": {
+      "title": "TransferHistory",
+      "description": "Audited transfer record for Google Photos downloads and cloud sync operations.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fileName": { "type": "string" },
+        "source": { "type": "string", "enum": ["GOOGLE_PHOTOS", "CLOUD_SYNC", "LOCAL_PICKER"] },
+        "status": { "type": "string", "enum": ["COMPLETED", "ALREADY_ON_DEVICE", "FAILED", "IN_PROGRESS"] },
+        "originalBytes": { "type": "integer" },
+        "compressionDetected": { "type": "boolean" },
+        "metadataPreserved": { "type": "boolean" },
+        "mediaSignature": { "type": "string" },
+        "encryptedErrorLog": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fileName", "source", "status", "originalBytes", "compressionDetected", "metadataPreserved", "mediaSignature", "createdAt", "updatedAt"]
+    },
+    "WeeklyMetrics": {
+      "title": "WeeklyMetrics",
+      "description": "Weekly swipe activity, space freed, and thumbnail/sync performance stats.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "weekLabel": { "type": "string" },
+        "dailyKept": { "type": "array" },
+        "dailyDeleted": { "type": "array" },
+        "bytesFreed": { "type": "integer" },
+        "avgThumbLoadMs": { "type": "integer" },
+        "cacheHitPercent": { "type": "integer" },
+        "syncSuccessCount": { "type": "integer" },
+        "syncFailureCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "weekLabel", "dailyKept", "dailyDeleted", "bytesFreed", "avgThumbLoadMs", "cacheHitPercent", "syncSuccessCount", "syncFailureCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserVaultProfile" },
+      "description": "Private user vault profile and performance preferences"
+    },
+    "/users/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/CustomFolder" },
+      "description": "User-created media folders"
+    },
+    "/users/{userId}/mediaStates/{itemKey}": {
+      "schema": { "$ref": "#/entities/SyncedMediaState" },
+      "description": "Encrypted media state, folder assignments, and trash status"
+    },
+    "/users/{userId}/transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/TransferHistory" },
+      "description": "Transfer and download audit history"
+    },
+    "/users/{userId}/metrics/{weekId}": {
+      "schema": { "$ref": "#/entities/WeeklyMetrics" },
+      "description": "Weekly performance and usage metrics"
+    }
+  }
+}
